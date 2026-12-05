@@ -51,6 +51,17 @@ def load_data(file_path):
         data = json.load(file)
 
     return data
+# Sort Records by Event Time
+
+def sort_records(data):
+
+    return sorted(
+        data,
+        key=lambda record: (
+            record["event_time"],
+            record["city"]
+        )
+    )
 
 
 # Send Data to Kafka
@@ -75,6 +86,10 @@ def main():
 
     print("Loading Air Quality Data...")
     air_quality_data = load_data(AIR_QUALITY_FILE)
+
+    # Sort Data Chronologically
+    weather_data = sort_records(weather_data)
+    air_quality_data = sort_records(air_quality_data)
 
     print("\nStarting Weather Streaming...")
     send_data(weather_data, WEATHER_TOPIC)

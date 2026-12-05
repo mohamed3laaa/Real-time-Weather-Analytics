@@ -20,6 +20,8 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
 
       CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
 
@@ -37,15 +39,19 @@ services:
       SINGLE_USER_CREDENTIALS_PASSWORD: WeatherLab2026!
     volumes:
       - nifi_data:/opt/nifi/nifi-current/conf
+      - ./data/errors/weather_errors:/opt/nifi/nifi-current/data/weather_errors
     restart: unless-stopped
 
   spark:
-    image: apache/spark:4.3.0-scala2.13-java25-python3-ubuntu
+    image: apache/spark:4.2.1-scala2.13-java25-python3-ubuntu
     container_name: spark
     command: [ "bash", "-c", "sleep infinity" ]
     ports:
       - "4040:4040"
+    volumes:
+      - ./spark:/opt/spark/work-dir
     restart: unless-stopped
+
   postgres:
     image: postgres:18
     container_name: postgres

@@ -147,8 +147,10 @@ def main():
 
     # Create output folders
 
-    weather_folder = BASE_DIR / "data/test/weather"
-    air_folder = BASE_DIR / "data/test/air_quality"
+# Create output folders
+
+    weather_folder = BASE_DIR / "data/raw/weather"
+    air_folder = BASE_DIR / "data/raw/air_quality"
 
     weather_folder.mkdir(parents=True, exist_ok=True)
     air_folder.mkdir(parents=True, exist_ok=True)
