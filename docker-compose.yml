@@ -40,6 +40,7 @@ services:
     volumes:
       - nifi_data:/opt/nifi/nifi-current/conf
       - ./data/errors/weather_errors:/opt/nifi/nifi-current/data/weather_errors
+      - ./data/errors/air_quality_errors:/opt/nifi/nifi-current/data/air_quality_errors
     restart: unless-stopped
 
   spark:
@@ -52,20 +53,7 @@ services:
       - ./spark:/opt/spark/work-dir
     restart: unless-stopped
 
-  postgres:
-    image: postgres:18
-    container_name: postgres
-    ports:
-      - "5432:5432"
-    environment:
-      POSTGRES_DB: weather_db
-      POSTGRES_USER: weather_admin
-      POSTGRES_PASSWORD: WeatherDB2026!
-    volumes:
-      - postgres_data:/var/lib/postgresql
-    restart: unless-stopped
 volumes:
   kafka_data:
   nifi_data:
   spark_data:
-  postgres_data:

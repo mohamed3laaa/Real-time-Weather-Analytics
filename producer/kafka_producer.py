@@ -1,4 +1,3 @@
-
 import json
 import time
 from pathlib import Path
@@ -13,9 +12,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 # Dataset Paths
 
-WEATHER_FILE = BASE_DIR / "data/raw/weather/weather_data.json"
+WEATHER_FILE = BASE_DIR / "data/dirty/weather/weather_data.json"
 
-AIR_QUALITY_FILE = BASE_DIR / "data/raw/air_quality/air_quality_data.json"
+AIR_QUALITY_FILE = BASE_DIR / "data/dirty/air_quality/air_quality_data.json"
 
 
 # Kafka Configuration
@@ -67,8 +66,8 @@ def sort_records(data):
         data,
 
         key=lambda record: (
-            record["event_time"],
-            record["city"]
+            record["event_time"].replace(" ", "T"),
+            record["city"] or ""
         )
 
     )

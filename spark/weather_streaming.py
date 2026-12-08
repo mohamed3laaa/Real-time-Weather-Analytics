@@ -1,665 +1,248 @@
-
-# ============================================================
-# REAL-TIME WEATHER ANALYTICS
-# Apache Spark Structured Streaming + Kafka + MariaDB
-# ============================================================
-
-
-# ============================================================
-# 1. IMPORTS
-# ============================================================
+"""Daily weather and air-quality analytics from NiFi's clean Kafka topics."""
 
 from pyspark.sql import SparkSession, functions as F
-from pyspark.sql.types import (
-    StructType,
-    StructField,
-    StringType,
-    DoubleType,
-    IntegerType,
-)
-
-from pathlib import Path
 
 
-# ============================================================
-# 2. CONFIGURATION
-# ============================================================
-
-APP_NAME = "Real-Time-Weather-Analytics"
-
-SPARK_MASTER = "local[*]"
-
-KAFKA_BOOTSTRAP_SERVERS = "kafka:29092"
-
+# 1. Configuration
+KAFKA_SERVER = "kafka:29092"
 WEATHER_TOPIC = "weather_processed"
 AIR_QUALITY_TOPIC = "air_quality_processed"
-
-STARTING_OFFSETS = "earliest"
-
-MAX_OFFSETS_PER_TRIGGER = 1000
-
+CHECKPOINT_DIR = "/opt/spark/work-dir/checkpoints"
 TRIGGER_INTERVAL = "10 seconds"
+MAX_OFFSETS = 1000
 
-WEATHER_CHECKPOINT = (
-    "/opt/spark/work-dir/checkpoints/weather-analytics"
-)
-
-AIR_QUALITY_CHECKPOINT = (
-    "/opt/spark/work-dir/checkpoints/air-quality-analytics"
-)
-
-
-# ============================================================
-# 3. DATABASE CONFIGURATION
-# ============================================================
-
-DB_URL = (
-    "jdbc:mariadb://host.docker.internal:3306/weather_db"
-    "?useSSL=false"
-)
-
+DB_URL = "jdbc:mariadb://host.docker.internal:3306/weather_db?useSSL=false"
 DB_DRIVER = "org.mariadb.jdbc.Driver"
-
 DB_USER = "root"
 DB_PASSWORD = ""
 
-WEATHER_TABLE = "weather_analytics"
-AIR_QUALITY_TABLE = "air_quality_analytics"
+# Demonstrate count() and show() on batch 0 of each new query.
+# Set to False for normal operation: only collect() is needed.
+DEMO_ACTIONS = True
 
 
-# ============================================================
-# 4. WEATHER JSON SCHEMA
-# ============================================================
+# 2. Schemas of the final flat JSON produced by NiFi )(THIS IS CALLED DDL SCHEMA IN NIFI)
+WEATHER_SCHEMA = """
+    city STRING, country STRING, latitude DOUBLE, longitude DOUBLE,
+    event_time STRING, source STRING,
+    temperature_2m DOUBLE, relative_humidity_2m INT,
+    apparent_temperature DOUBLE, precipitation DOUBLE, weather_code INT,
+    pressure_msl DOUBLE, wind_speed_10m DOUBLE,
+    wind_direction_10m INT, wind_gusts_10m DOUBLE
+"""
 
-WEATHER_SCHEMA = StructType([
-    StructField("city", StringType(), True),
-    StructField("country", StringType(), True),
-    StructField("latitude", DoubleType(), True),
-    StructField("longitude", DoubleType(), True),
-    StructField("event_time", StringType(), True),
-    StructField("source", StringType(), True),
-
-    StructField("temperature_2m", DoubleType(), True),
-    StructField("relative_humidity_2m", IntegerType(), True),
-    StructField("apparent_temperature", DoubleType(), True),
-    StructField("precipitation", DoubleType(), True),
-    StructField("weather_code", IntegerType(), True),
-    StructField("pressure_msl", DoubleType(), True),
-    StructField("wind_speed_10m", DoubleType(), True),
-    StructField("wind_direction_10m", IntegerType(), True),
-    StructField("wind_gusts_10m", DoubleType(), True),
-])
+AIR_QUALITY_SCHEMA = """
+    city STRING, country STRING, latitude DOUBLE, longitude DOUBLE,
+    event_time STRING, source STRING,
+    pm10 DOUBLE, pm10_status STRING, pm2_5 DOUBLE,
+    nitrogen_dioxide DOUBLE, ozone DOUBLE, us_aqi INT
+"""
 
 
-# ============================================================
-# 5. AIR QUALITY JSON SCHEMA
-# ============================================================
-
-AIR_QUALITY_SCHEMA = StructType([
-    StructField("city", StringType(), True),
-    StructField("country", StringType(), True),
-    StructField("latitude", DoubleType(), True),
-    StructField("longitude", DoubleType(), True),
-    StructField("event_time", StringType(), True),
-    StructField("source", StringType(), True),
-
-    StructField("pm10", DoubleType(), True),
-    StructField("pm10_status", StringType(), True),
-    StructField("pm2_5", DoubleType(), True),
-    StructField("nitrogen_dioxide", DoubleType(), True),
-    StructField("ozone", DoubleType(), True),
-    StructField("us_aqi", IntegerType(), True),
-])
-
-
-# ============================================================
-# 6. DATABASE COLUMN CONFIGURATION
-# ============================================================
-
-WEATHER_COLUMNS = [
-    "city",
-    "event_time",
-    "avg_temperature",
-    "max_temperature",
-    "min_temperature",
-    "avg_humidity",
-    "avg_apparent_temperature",
-    "avg_wind_speed",
-    "max_wind_speed",
-    "max_wind_gust",
-    "avg_pressure",
-    "total_precipitation",
-    "rainy_hours",
-    "dominant_wind_direction",
-    "dominant_weather_code",
-    "record_count",
-]
-
-AIR_QUALITY_COLUMNS = [
-    "city",
-    "event_time",
-    "avg_pm10",
-    "avg_pm2_5",
-    "avg_nitrogen_dioxide",
-    "avg_ozone",
-    "avg_us_aqi",
-    "max_pm10",
-    "max_pm2_5",
-    "max_nitrogen_dioxide",
-    "max_ozone",
-    "max_us_aqi",
-    "record_count",
-    "pm10_count",
-]
-
-
-INTEGER_COLUMNS = {
-    "rainy_hours",
-    "dominant_wind_direction",
-    "dominant_weather_code",
-    "record_count",
-    "pm10_count",
-    "max_us_aqi",
-}
-
-DOUBLE_COLUMNS = {
-    "avg_temperature",
-    "max_temperature",
-    "min_temperature",
-    "avg_humidity",
-    "avg_apparent_temperature",
-    "avg_wind_speed",
-    "max_wind_speed",
-    "max_wind_gust",
-    "avg_pressure",
-    "total_precipitation",
-    "avg_pm10",
-    "avg_pm2_5",
-    "avg_nitrogen_dioxide",
-    "avg_ozone",
-    "avg_us_aqi",
-    "max_pm10",
-    "max_pm2_5",
-    "max_nitrogen_dioxide",
-    "max_ozone",
-}
-
-
-# ============================================================
-# 7. CREATE SPARK SESSION
-# ============================================================
-
-def create_spark_session():
-
+# 3. Spark session (Driver and SparkContext)
+def create_spark():
     spark = (
         SparkSession.builder
-        .appName(APP_NAME)
-        .master(SPARK_MASTER)
+        .appName("Real-Time-Weather-Analytics")
+        .master("local[*]")
         .config("spark.sql.shuffle.partitions", "2")
+        .config("spark.sql.session.timeZone", "UTC")
+        .config("spark.sql.ansi.enabled", "true")
         .getOrCreate()
     )
-
     spark.sparkContext.setLogLevel("WARN")
-
     return spark
 
 
-# ============================================================
-# 8. READ AND PARSE KAFKA DATA
-# ============================================================
-
-def read_kafka_stream(spark, topic, schema):
-
+# 4. Read Kafka and apply NARROW transformations (no shuffle)
+def read_stream(spark, topic, schema):
     kafka_df = (
-        spark.readStream
-        .format("kafka")
-        .option(
-            "kafka.bootstrap.servers",
-            KAFKA_BOOTSTRAP_SERVERS
-        )
+        spark.readStream.format("kafka")
+        .option("kafka.bootstrap.servers", KAFKA_SERVER)
         .option("subscribe", topic)
-        .option("startingOffsets", STARTING_OFFSETS)
-        .option(
-            "maxOffsetsPerTrigger",
-            MAX_OFFSETS_PER_TRIGGER
-        )
+        .option("startingOffsets", "earliest")
+        .option("maxOffsetsPerTrigger", MAX_OFFSETS)
+        .option("minPartitions", 2)  # Hint: split Kafka offset ranges for parallel reads
+        .option("kafka.isolation.level", "read_committed")
+        .option("failOnDataLoss", "true")
         .load()
     )
 
-    parsed_df = (
-        kafka_df
-        .select(
-            F.from_json(
-                F.col("value").cast("string"),
-                schema
-            ).alias("data")
-        )
+    # NARROW: decode bytes, parse JSON, expand fields, derive UTC date.
+    return (
+        kafka_df.selectExpr("CAST(value AS STRING) AS json")
+        .select(F.from_json("json", schema, {"mode": "FAILFAST"}).alias("data"))
         .select("data.*")
-        .filter(
-            F.col("city").isNotNull()
-            & F.col("event_time").isNotNull()
-        )
-        .withColumn(
-            "event_timestamp",
-            F.to_timestamp(
-                "event_time",
-                "yyyy-MM-dd'T'HH:mm"
-            )
-        )
-        .filter(F.col("event_timestamp").isNotNull())
-        .withColumn(
-            "event_date",
-            F.to_date("event_timestamp")
-        )
+        .withColumn("event_date", F.to_date(
+            F.to_timestamp("event_time", "yyyy-MM-dd'T'HH:mm")
+        ))
     )
 
-    return parsed_df
 
+# 5. Weather analytics
+def weather_analytics(df):
+    # NARROW: derive a 0/1 indicator independently for each record.
+    df = df.withColumn("rainy_hour", F.when(F.col("precipitation") > 0, 1).otherwise(0))
 
-# ============================================================
-# 9. WEATHER ANALYTICS
-# ============================================================
-
-def build_weather_analytics(weather_df):
-
-    analytics_df = (
-        weather_df
-        .groupBy("city", "event_date")
-        .agg(
-
-            F.avg("temperature_2m")
-            .alias("avg_temperature"),
-
-            F.max("temperature_2m")
-            .alias("max_temperature"),
-
-            F.min("temperature_2m")
-            .alias("min_temperature"),
-
-            F.avg("relative_humidity_2m")
-            .alias("avg_humidity"),
-
-            F.avg("apparent_temperature")
-            .alias("avg_apparent_temperature"),
-
-            F.avg("wind_speed_10m")
-            .alias("avg_wind_speed"),
-
-            F.max("wind_speed_10m")
-            .alias("max_wind_speed"),
-
-            F.max("wind_gusts_10m")
-            .alias("max_wind_gust"),
-
-            F.avg("pressure_msl")
-            .alias("avg_pressure"),
-
-            F.sum("precipitation")
-            .alias("total_precipitation"),
-
-            F.sum(
-                F.when(
-                    F.col("precipitation") > 0,
-                    1
-                ).otherwise(0)
-            ).alias("rainy_hours"),
-
-            F.mode("wind_direction_10m")
-            .alias("dominant_wind_direction"),
-
-            F.mode("weather_code")
-            .alias("dominant_weather_code"),
-
+    # WIDE: shuffle by city and day, then update cumulative aggregates.
+    return (
+        df.groupBy("city", "event_date").agg(
+            F.avg("temperature_2m").alias("avg_temperature"),
+            F.max("temperature_2m").alias("max_temperature"),
+            F.min("temperature_2m").alias("min_temperature"),
+            F.avg("relative_humidity_2m").alias("avg_humidity"),
+            F.avg("apparent_temperature").alias("avg_apparent_temperature"),
+            F.avg("wind_speed_10m").alias("avg_wind_speed"),
+            F.max("wind_speed_10m").alias("max_wind_speed"),
+            F.max("wind_gusts_10m").alias("max_wind_gust"),
+            F.avg("pressure_msl").alias("avg_pressure"),
+            F.sum("precipitation").alias("total_precipitation"),
+            F.sum("rainy_hour").alias("rainy_hours"),
+            F.mode("wind_direction_10m", deterministic=True).alias("dominant_wind_direction"),
+            F.mode("weather_code", deterministic=True).alias("dominant_weather_code"),
             F.count("*").alias("record_count"),
         )
+        # NARROW: retain the existing database column name.
         .withColumnRenamed("event_date", "event_time")
     )
 
-    return analytics_df.select(*WEATHER_COLUMNS)
 
+# 6. Air-quality analytics
+def air_quality_analytics(df):
+    # NARROW: use the status created by NiFi, without replacing NULL values.
+    df = df.withColumn("pm10_available", F.when(
+        F.col("pm10_status") == "available", 1
+    ).otherwise(0))
 
-# ============================================================
-# 10. AIR QUALITY ANALYTICS
-# ============================================================
-
-def build_air_quality_analytics(air_quality_df):
-
-    analytics_df = (
-        air_quality_df
-        .groupBy("city", "event_date")
-        .agg(
-
+    # WIDE: shuffle by city and day, then update cumulative aggregates.
+    return (
+        df.groupBy("city", "event_date").agg(
             F.avg("pm10").alias("avg_pm10"),
-
             F.avg("pm2_5").alias("avg_pm2_5"),
-
-            F.avg("nitrogen_dioxide")
-            .alias("avg_nitrogen_dioxide"),
-
+            F.avg("nitrogen_dioxide").alias("avg_nitrogen_dioxide"),
             F.avg("ozone").alias("avg_ozone"),
-
             F.avg("us_aqi").alias("avg_us_aqi"),
-
             F.max("pm10").alias("max_pm10"),
-
             F.max("pm2_5").alias("max_pm2_5"),
-
-            F.max("nitrogen_dioxide")
-            .alias("max_nitrogen_dioxide"),
-
+            F.max("nitrogen_dioxide").alias("max_nitrogen_dioxide"),
             F.max("ozone").alias("max_ozone"),
-
             F.max("us_aqi").alias("max_us_aqi"),
-
             F.count("*").alias("record_count"),
-
-            F.count("pm10").alias("pm10_count"),
+            F.sum("pm10_available").alias("pm10_count"),
         )
         .withColumnRenamed("event_date", "event_time")
     )
-
-    return analytics_df.select(*AIR_QUALITY_COLUMNS)
-
-
-# ============================================================
-# 11. CREATE DATABASE CONNECTION
-# ============================================================
-
-def create_database_connection(spark):
-
-    jvm = spark.sparkContext._jvm
-
-    properties = jvm.java.util.Properties()
-
-    properties.setProperty("user", DB_USER)
-    properties.setProperty("password", DB_PASSWORD)
-
-    class_loader = (
-        jvm.java.lang.Thread.currentThread()
-        .getContextClassLoader()
-    )
-
-    driver_class = class_loader.loadClass(DB_DRIVER)
-
-    driver = driver_class.newInstance()
-
-    connection = driver.connect(DB_URL, properties)
-
-    if connection is None:
-        raise RuntimeError(
-            "MariaDB JDBC driver could not create a connection."
-        )
-
-    return connection
+    # Missing PM10 = record_count - pm10_count.
+    # avg() and max() ignore NULL; all-NULL groups remain NULL.
 
 
-# ============================================================
-# 12. SAVE BATCH TO MARIADB
-# ============================================================
-
-def save_batch(batch_df, batch_id, table_name, columns, spark):
-
-    if batch_df.isEmpty():
-        print(f"{table_name}: Batch {batch_id} is empty.")
+# 7. MariaDB sink: replace existing daily results, never add them twice.
+def save_to_database(spark, table, columns, rows):
+    if not rows:
         return
 
-    print(
-        f"Saving {batch_df.count()} rows "
-        f"to {table_name}, batch {batch_id}..."
-    )
+    names = ", ".join(columns)
+    placeholders = ", ".join("?" for _ in columns)
+    updates = ", ".join(f"{c}=VALUES({c})" for c in columns if c not in ("city", "event_time"))
+    sql = f"INSERT INTO {table} ({names}) VALUES ({placeholders}) ON DUPLICATE KEY UPDATE {updates}"
 
-    column_names = ", ".join(columns)
+    jvm = spark.sparkContext._jvm
+    properties = jvm.java.util.Properties()
+    properties.setProperty("user", DB_USER)
+    properties.setProperty("password", DB_PASSWORD)
+    loader = jvm.java.lang.Thread.currentThread().getContextClassLoader()
+    driver = loader.loadClass(DB_DRIVER).newInstance()
+    connection = driver.connect(DB_URL, properties)
+    if connection is None:
+        raise RuntimeError("MariaDB JDBC connection failed")
 
-    placeholders = ", ".join(["?"] * len(columns))
-
-    update_clause = ", ".join(
-        f"{column}=VALUES({column})"
-        for column in columns
-        if column not in ("city", "event_time")
-    )
-
-    sql = f"""
-        INSERT INTO {table_name} ({column_names})
-        VALUES ({placeholders})
-        ON DUPLICATE KEY UPDATE {update_clause}
-    """
-
-    connection = None
     statement = None
-
     try:
-
-        connection = create_database_connection(spark)
-
         connection.setAutoCommit(False)
-
         statement = connection.prepareStatement(sql)
-
-        rows = batch_df.collect()
-
-        jvm = spark.sparkContext._jvm
-
-        timestamp_class = jvm.java.sql.Timestamp
-        sql_types = jvm.java.sql.Types
-
         for row in rows:
-
-            values = row.asDict(recursive=True)
-
-            for index, column in enumerate(columns, start=1):
-
-                value = values[column]
-
+            for i, column in enumerate(columns, 1):
+                value = row[column]
+                if column in ("city", "event_time") and value is None:
+                    raise ValueError(f"Missing database key: {column}")
                 if value is None:
-
-                    if column == "city":
-                        statement.setNull(index, sql_types.VARCHAR)
-
-                    elif column == "event_time":
-                        statement.setNull(index, sql_types.TIMESTAMP)
-
-                    elif column in INTEGER_COLUMNS:
-                        statement.setNull(index, sql_types.INTEGER)
-
-                    else:
-                        statement.setNull(index, sql_types.DOUBLE)
-
-                elif column == "city":
-
-                    statement.setString(index, str(value))
-
+                    statement.setNull(i, jvm.java.sql.Types.DOUBLE)
                 elif column == "event_time":
-
-                    timestamp_value = (
-                        f"{value} 00:00:00"
-                    )
-
-                    timestamp = timestamp_class.valueOf(
-                        timestamp_value
-                    )
-
-                    statement.setTimestamp(index, timestamp)
-
-                elif column in INTEGER_COLUMNS:
-
-                    statement.setInt(index, int(value))
-
+                    statement.setTimestamp(i, jvm.java.sql.Timestamp.valueOf(f"{value} 00:00:00"))
+                elif isinstance(value, str):
+                    statement.setString(i, value)
+                elif isinstance(value, int):
+                    statement.setLong(i, value)
                 else:
-
-                    statement.setDouble(index, float(value))
-
+                    statement.setDouble(i, float(value))
             statement.addBatch()
-
         statement.executeBatch()
-
         connection.commit()
-
-        print(
-            f"{table_name}: Batch {batch_id} saved successfully."
-        )
-
     except Exception:
-
-        if connection is not None:
-            connection.rollback()
-
+        connection.rollback()
         raise
-
     finally:
-
-        if statement is not None:
-            statement.close()
-
-        if connection is not None:
+        try:
+            if statement is not None:
+                statement.close()
+        finally:
             connection.close()
 
 
-# ============================================================
-# 13. WEATHER MICRO-BATCH PROCESSING
-# ============================================================
-
-def process_weather_batch(batch_df, batch_id, spark):
-
-    if batch_df.isEmpty():
-        print(f"Weather Batch {batch_id}: no records.")
-        return
-
-    print(f"Processing Weather Batch {batch_id}...")
-
-    analytics_df = build_weather_analytics(batch_df)
-
-    save_batch(
-        analytics_df,
-        batch_id,
-        WEATHER_TABLE,
-        WEATHER_COLUMNS,
-        spark
-    )
-
-
-# ============================================================
-# 14. AIR QUALITY MICRO-BATCH PROCESSING
-# ============================================================
-
-def process_air_quality_batch(batch_df, batch_id, spark):
-
-    if batch_df.isEmpty():
-        print(f"Air Quality Batch {batch_id}: no records.")
-        return
-
-    print(f"Processing Air Quality Batch {batch_id}...")
-
-    analytics_df = build_air_quality_analytics(batch_df)
-
-    save_batch(
-        analytics_df,
-        batch_id,
-        AIR_QUALITY_TABLE,
-        AIR_QUALITY_COLUMNS,
-        spark
-    )
-
-
-# ============================================================
-# 15. START WEATHER STREAMING
-# ============================================================
-
-def start_weather_stream(spark):
-
-    weather_df = read_kafka_stream(
-        spark,
-        WEATHER_TOPIC,
-        WEATHER_SCHEMA
-    )
-
-    query = (
-        weather_df.writeStream
-        .outputMode("update")
-        .foreachBatch(
-            lambda batch_df, batch_id:
-            process_weather_batch(batch_df, batch_id, spark)
-        )
-        .option(
-            "checkpointLocation",
-            WEATHER_CHECKPOINT
-        )
-        .trigger(
-            processingTime=TRIGGER_INTERVAL
-        )
-        .start()
-    )
-
-    print("Weather Analytics Streaming Started!")
-
-    return query
-
-
-# ============================================================
-# 16. START AIR QUALITY STREAMING
-# ============================================================
-
-def start_air_quality_stream(spark):
-
-    air_quality_df = read_kafka_stream(
-        spark,
-        AIR_QUALITY_TOPIC,
-        AIR_QUALITY_SCHEMA
-    )
-
-    query = (
-        air_quality_df.writeStream
-        .outputMode("update")
-        .foreachBatch(
-            lambda batch_df, batch_id:
-            process_air_quality_batch(batch_df, batch_id, spark)
-        )
-        .option(
-            "checkpointLocation",
-            AIR_QUALITY_CHECKPOINT
-        )
-        .trigger(
-            processingTime=TRIGGER_INTERVAL
-        )
-        .start()
-    )
-
-    print("Air Quality Analytics Streaming Started!")
-
-    return query
-
-
-# ============================================================
-# 17. MAIN FUNCTION
-# ============================================================
-
-def main():
-
-    spark = create_spark_session()
-
+# 8. ACTIONS: foreachBatch receives updated cumulative rows, not raw events.
+def process_batch(spark, batch_df, batch_id, table):
+    demo = DEMO_ACTIONS and batch_id == 0
+    if demo:
+        batch_df.persist()  # Reuse the same result for multiple actions.
     try:
-
-        weather_query = start_weather_stream(spark)
-
-        air_quality_query = start_air_quality_stream(spark)
-
-        print("=" * 60)
-        print("REAL-TIME WEATHER ANALYTICS IS RUNNING")
-        print(f"Weather Topic: {WEATHER_TOPIC}")
-        print(f"Air Quality Topic: {AIR_QUALITY_TOPIC}")
-        print(f"Kafka: {KAFKA_BOOTSTRAP_SERVERS}")
-        print(f"Database: weather_db")
-        print("=" * 60)
-
-        spark.streams.awaitAnyTermination()
-
+        # ACTION 1: consume the whole batch and return small aggregate rows.
+        rows = batch_df.collect()
+        if demo:
+            # ACTION 2: count updated daily groups, NOT input Kafka messages.
+            print(f"{table}: count() = {batch_df.count()}", flush=True)
+            # ACTION 3: display a small preview, without a global sort/shuffle.
+            batch_df.select("city", "event_time", "record_count").show(5, truncate=False)
+        save_to_database(spark, table, batch_df.columns, rows)
+        print(f"{table}: batch {batch_id}, {len(rows)} daily rows saved", flush=True)
     finally:
+        if demo:
+            batch_df.unpersist()
 
-        spark.stop()
+
+# 9. Start stateful streaming queries.
+def start_stream(spark, analytics_df, table):
+    return (
+        analytics_df.writeStream
+        .queryName(table)
+        .outputMode("update")
+        .option("checkpointLocation", f"{CHECKPOINT_DIR}/{table}-v3")
+        .trigger(processingTime=TRIGGER_INTERVAL)
+        .foreachBatch(lambda df, batch_id: process_batch(spark, df, batch_id, table))
+        .start()
+    )
 
 
-# ============================================================
-# 18. APPLICATION ENTRY POINT
-# ============================================================
+# 10. Application entry point
+def main():
+    spark = create_spark()
+    queries = []
+    try:
+        weather = read_stream(spark, WEATHER_TOPIC, WEATHER_SCHEMA)
+        air_quality = read_stream(spark, AIR_QUALITY_TOPIC, AIR_QUALITY_SCHEMA)
+        queries.append(start_stream(spark, weather_analytics(weather), "weather_analytics"))
+        queries.append(start_stream(spark, air_quality_analytics(air_quality), "air_quality_analytics"))
+        print("Weather and air-quality streaming started.", flush=True)
+        spark.streams.awaitAnyTermination()
+    except KeyboardInterrupt:
+        print("Stopping streaming queries...", flush=True)
+    finally:
+        try:
+            for query in queries:
+                if query.isActive:
+                    query.stop()
+        finally:
+            spark.stop()
+
 
 if __name__ == "__main__":
     main()
